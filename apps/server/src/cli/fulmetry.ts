@@ -48,8 +48,11 @@ import {
   harnessFromProvider,
   nameFor,
   PROJECT_CHAT_TITLE,
+  projectActivity,
   RAVEN_INSTANCE,
   type AgentUpdatedEvent,
+  type AgentWireState,
+  type ProjectActivity,
   type HarnessWire,
   type TrackedAgent,
 } from "../fulmetry/wire.ts";
@@ -249,6 +252,13 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
   const agents = new Map<string, TrackedAgent>();
   const lastSent = new Map<string, AgentUpdatedEvent>();
   const postedReplies = new Set<string>();
+  /** Chats whose history this bridge has seen, so replies that land while another project is open still post. */
+  const knownChats = new Set<string>();
+  const states = new Map<
+    string,
+    { readonly projectRoot: string; readonly state: AgentWireState }
+  >();
+  let lastActivity: ReadonlyArray<ProjectActivity> = [];
   const startedByCommand = new Map<string, unknown>();
 
   let providers: ReadonlyArray<ServerProvider> = [];
@@ -403,6 +413,9 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       }
     }
     const update = agentUpdated(agent, read, read.items, approval);
+    states.set(agent.threadId, { projectRoot: agent.projectRoot, state: update.state });
+    // Only the open project's agents reach the app; the rest are counted for the project switcher.
+    if (agent.projectRoot !== project?.root) return;
     if (!sameJson(lastSent.get(agent.threadId), update)) {
       lastSent.set(agent.threadId, update);
       yield* emit(update);
@@ -422,7 +435,15 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     // A finished comment agent needs no more reads until someone replies to it.
     if (!agent.chat && ["done", "failed", "stopped"].includes(update.state)) {
       agents.delete(agent.threadId);
+      states.delete(agent.threadId);
     }
+  });
+
+  const publishActivity = Effect.suspend(() => {
+    const activity = projectActivity(states.values());
+    if (sameJson(activity, lastActivity)) return Effect.void;
+    lastActivity = activity;
+    return emit({ type: "fulmetry.projectsUpdated", projects: activity });
   });
 
   yield* Effect.suspend(() =>
@@ -433,7 +454,12 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
         discard: true,
       },
     ),
-  ).pipe(Effect.andThen(Effect.sleep(POLL_INTERVAL)), Effect.forever, Effect.forkIn(scope));
+  ).pipe(
+    Effect.andThen(publishActivity),
+    Effect.andThen(Effect.sleep(POLL_INTERVAL)),
+    Effect.forever,
+    Effect.forkIn(scope),
+  );
 
   // Follows an install or sign-in until it ends, republishing the harness list on every step.
   const follow = <A, E>(stream: Stream.Stream<A, E>, onState: (state: A) => void) =>
@@ -473,13 +499,16 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       existing?.id ??
       (yield* tools.call("t3_project_create", { title, workspaceRoot: root }, CreatedProject)).id;
     project = { id, root, title: existing?.title ?? title };
+    // A switch: the newly open project's agents are news again; the others keep running unseen.
+    lastSent.clear();
     const chats = yield* tools.call(
       "t3_thread_list",
       { projectId: id, titleContains: PROJECT_CHAT_TITLE, limit: 1 },
       ThreadList,
     );
     chatThreadId = chats.threads[0]?.threadId ?? null;
-    if (chatThreadId !== null) {
+    if (chatThreadId !== null && !knownChats.has(chatThreadId)) {
+      knownChats.add(chatThreadId);
       // Replies from earlier sessions are history, not news.
       const history = yield* tools.call(
         "t3_thread_read",
@@ -489,6 +518,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       for (const item of history.items) postedReplies.add(item.itemId);
       yield* track({
         threadId: chatThreadId,
+        projectRoot: root,
         name: "Project chat",
         parts: [],
         chat: true,
@@ -546,6 +576,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     }
     yield* track({
       threadId: agentId,
+      projectRoot: p.root,
       name: "Project chat",
       parts: [],
       chat: true,
@@ -595,6 +626,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     }).pipe(Effect.catch(() => launchComment(input, undefined)));
     yield* track({
       threadId: launched.threadId,
+      projectRoot: p.root,
       name: nameFor(text),
       parts: partId === undefined ? [] : [partId],
       commentId,
@@ -618,6 +650,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     const prior = agents.get(agentId);
     yield* track({
       threadId: agentId,
+      projectRoot: prior?.projectRoot ?? project?.root ?? "",
       name: prior?.name ?? nameFor(text),
       parts: prior?.parts ?? [],
       ...(prior?.commentId === undefined ? {} : { commentId: prior.commentId }),
