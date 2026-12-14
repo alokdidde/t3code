@@ -19,6 +19,7 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -50,6 +51,8 @@ import {
   PROJECT_CHAT_TITLE,
   projectActivity,
   RAVEN_INSTANCE,
+  replyText,
+  splitView,
   threadMessages,
   type AgentUpdatedEvent,
   type AgentWireState,
@@ -254,6 +257,11 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
   const agents = new Map<string, TrackedAgent>();
   const lastSent = new Map<string, AgentUpdatedEvent>();
   const postedReplies = new Set<string>();
+  /** Replies whose view steps went to the app; only replies finished after the bridge started count. */
+  const viewsSent = new Set<string>();
+  const startedAt = DateTime.formatIso(yield* DateTime.now);
+  /** Chats told this session how to drive the view. */
+  const taughtView = new Set<string>();
   /** Chats whose history this bridge has seen, so replies that land while another project is open still post. */
   const knownChats = new Set<string>();
   const states = new Map<
@@ -372,8 +380,36 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
         return emit({
           type: "fulmetry.chatPosted",
           author: harnessList().find((h) => h.id === provider)?.name ?? "Agent",
-          text: item.text ?? "",
+          text: replyText(item.text ?? ""),
         });
+      },
+      { discard: true },
+    );
+
+  /** View steps in an agent's finished replies; the app moves the view or offers a Show me. */
+  const viewRequests = (
+    agent: TrackedAgent,
+    items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+  ) =>
+    Effect.forEach(
+      items.filter(
+        (item) =>
+          item.type === "assistant_message" &&
+          item.status === "completed" &&
+          item.updatedAt >= startedAt &&
+          !viewsSent.has(item.itemId),
+      ),
+      (item) => {
+        viewsSent.add(item.itemId);
+        const { steps } = splitView(item.text ?? "");
+        return steps.length === 0
+          ? Effect.void
+          : emit({
+              type: "fulmetry.viewRequested",
+              agentId: agent.threadId,
+              ...(agent.chat ? { role: "chat" as const } : {}),
+              steps,
+            });
       },
       { discard: true },
     );
@@ -423,7 +459,9 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       lastSent.set(agent.threadId, update);
       yield* emit(update);
       if (agent.commentId !== undefined) {
-        const reply = read.items.findLast((item) => item.type === "assistant_message")?.text ?? "";
+        const reply = replyText(
+          read.items.findLast((item) => item.type === "assistant_message")?.text ?? "",
+        );
         const status = commentStatus(update.state);
         yield* emit({
           type: "fulmetry.commentUpdated",
@@ -434,6 +472,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
         });
       }
     }
+    yield* viewRequests(agent, read.items);
     if (agent.chat) yield* chatReplies(agent, update.provider, read.items);
     // A finished comment agent needs no more reads until someone replies to it.
     if (!agent.chat && ["done", "failed", "stopped"].includes(update.state)) {
@@ -586,13 +625,15 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       );
       chatThreadId = launched.threadId;
       agentId = launched.threadId;
+      taughtView.add(agentId);
     } else {
       agentId = chatThreadId;
+      taughtView.add(agentId);
       yield* tools.call(
         "t3_thread_send",
         {
           threadId: chatThreadId,
-          message: chatPrompt(context, message, false),
+          message: chatPrompt(context, message, false, !taughtView.has(chatThreadId)),
           mode: "queue",
           clientRequestId: commandId,
         },

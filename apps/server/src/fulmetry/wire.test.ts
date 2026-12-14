@@ -17,6 +17,7 @@ import {
   defaultHarness,
   harnessFromProvider,
   projectActivity,
+  splitView,
   threadMessages,
   type TrackedAgent,
 } from "./wire.ts";
@@ -268,6 +269,7 @@ describe("threadMessages", () => {
         item("user_message", "Make the wheels 70 mm"),
         item("command_execution", "pytest"),
         item("assistant_message", "Done, wheels are 70 mm."),
+        item("assistant_message", '```fulmetry-view\n{"do":"showAll"}\n```'),
         { ...item("assistant_message", "Now checking"), status: "running" as const },
         item("assistant_message", ""),
       ]),
@@ -275,5 +277,43 @@ describe("threadMessages", () => {
       { author: "you", text: "Make the wheels 70 mm" },
       { author: "agent", text: "Done, wheels are 70 mm." },
     ]);
+  });
+});
+
+describe("splitView", () => {
+  it("takes the view steps out of a reply and keeps the words", () => {
+    expect(
+      splitView(
+        [
+          "Here is the motor on its own.",
+          "```fulmetry-view",
+          '[{"do":"isolate","parts":["Left gear motor"]},{"do":"look","from":"bottom","at":"Left wheel"},{"do":"simulate"}]',
+          "```",
+        ].join("\n"),
+      ),
+    ).toEqual({
+      text: "Here is the motor on its own.",
+      steps: [
+        { do: "isolate", parts: ["Left gear motor"] },
+        { do: "look", from: "bottom", at: "Left wheel" },
+        { do: "simulate", on: true },
+      ],
+    });
+  });
+
+  it("drops steps the app does not know and blocks that are not JSON", () => {
+    expect(
+      splitView(
+        [
+          "Done.",
+          "```fulmetry-view",
+          '[{"do":"spin"},{"do":"look","from":"under"},{"do":"isolate","parts":[]},{"do":"xray","on":false}]',
+          "```",
+          "```fulmetry-view",
+          "isolate the motor",
+          "```",
+        ].join("\n"),
+      ),
+    ).toEqual({ text: "Done.", steps: [{ do: "xray", on: false }] });
   });
 });
