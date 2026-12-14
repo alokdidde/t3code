@@ -12,11 +12,18 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 
-import { agentUpdated, defaultHarness, harnessFromProvider, type TrackedAgent } from "./wire.ts";
+import {
+  agentUpdated,
+  defaultHarness,
+  harnessFromProvider,
+  projectActivity,
+  type TrackedAgent,
+} from "./wire.ts";
 
 const at = "2026-11-07T00:00:00.000Z";
 const agent: TrackedAgent = {
   threadId: "t1",
+  projectRoot: "/projects/rover",
   name: "Make the wheels bigger",
   parts: ["part:rover/wheel-l"],
   commentId: "cmt:1",
@@ -152,6 +159,24 @@ describe("agentUpdated", () => {
     expect(update.step).toBe("Edit wheel.py");
     expect(update.preview).toBe("Widened the wheels. They are 70 mm now.");
     expect(update.worktreePath).toBe("/w/1");
+  });
+});
+
+describe("projectActivity", () => {
+  it("counts running and waiting agents per project and leaves out projects with none", () => {
+    expect(
+      projectActivity([
+        { projectRoot: "/p/rover", state: "working" },
+        { projectRoot: "/p/rover", state: "starting" },
+        { projectRoot: "/p/rover", state: "waiting" },
+        { projectRoot: "/p/lamp", state: "waiting" },
+        { projectRoot: "/p/lamp", state: "done" },
+        { projectRoot: "/p/clock", state: "failed" },
+      ]),
+    ).toEqual([
+      { projectRoot: "/p/lamp", working: 0, waiting: 1 },
+      { projectRoot: "/p/rover", working: 2, waiting: 1 },
+    ]);
   });
 });
 

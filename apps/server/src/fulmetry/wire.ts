@@ -11,7 +11,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 
-export const FULMETRY_EXT_VERSION = 2;
+export const FULMETRY_EXT_VERSION = 3;
 /** Fulmetry's default harness, then its fallback. */
 const DEFAULT_HARNESS_ORDER = ["raven", "claudeAgent"] as const;
 export const PROJECT_CHAT_TITLE = "Fulmetry project chat";
@@ -38,6 +38,8 @@ export interface AgentUpdatedEvent {
 /** What the bridge remembers about an agent between reads of its thread. */
 export interface TrackedAgent {
   readonly threadId: string;
+  /** The project it works for; agents of other projects keep running while another one is open. */
+  readonly projectRoot: string;
   readonly name: string;
   readonly parts: ReadonlyArray<string>;
   readonly commentId?: string;
@@ -136,6 +138,29 @@ export const agentUpdated = (
 /** A comment is worked on while its agent runs, resolved when it is done, and open again otherwise. */
 export const commentStatus = (state: AgentWireState) =>
   state === "done" ? "resolved" : state === "failed" || state === "stopped" ? "open" : "working";
+
+export interface ProjectActivity {
+  readonly projectRoot: string;
+  readonly working: number;
+  readonly waiting: number;
+}
+
+/** Per project, how many agents run and how many wait on the person: what the project switcher shows. */
+export const projectActivity = (
+  agents: Iterable<{ readonly projectRoot: string; readonly state: AgentWireState }>,
+): ReadonlyArray<ProjectActivity> => {
+  const byRoot = new Map<string, { working: number; waiting: number }>();
+  for (const { projectRoot, state } of agents) {
+    const counts = byRoot.get(projectRoot) ?? { working: 0, waiting: 0 };
+    if (state === "waiting") counts.waiting += 1;
+    else if (state === "working" || state === "starting") counts.working += 1;
+    byRoot.set(projectRoot, counts);
+  }
+  return [...byRoot]
+    .filter(([, c]) => c.working + c.waiting > 0)
+    .map(([projectRoot, c]) => ({ projectRoot, ...c }))
+    .toSorted((a, b) => a.projectRoot.localeCompare(b.projectRoot));
+};
 
 /** Names an agent after its task in a few words, as the app's fake does: "make the wheels bigger" -> "Make the wheels bigger". */
 export const nameFor = (text: string) => {
