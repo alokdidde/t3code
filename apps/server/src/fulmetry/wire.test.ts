@@ -160,6 +160,13 @@ describe("agentUpdated", () => {
     expect(update.preview).toBe("Widened the wheels. They are 70 mm now.");
     expect(update.worktreePath).toBe("/w/1");
   });
+
+  it("marks the project chat so the app does not list it as a thread", () => {
+    expect(agentUpdated({ ...agent, chat: true }, read("running"), [], undefined).role).toBe(
+      "chat",
+    );
+    expect(agentUpdated(agent, read("running"), [], undefined).role).toBeUndefined();
+  });
 });
 
 describe("projectActivity", () => {

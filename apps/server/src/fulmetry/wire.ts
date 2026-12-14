@@ -33,6 +33,8 @@ export interface AgentUpdatedEvent {
   readonly model: string;
   readonly branch?: string;
   readonly worktreePath?: string;
+  /** "chat" for the project chat itself, which the app shows as the chat and not as one of the threads. */
+  readonly role?: "chat";
 }
 
 /** What the bridge remembers about an agent between reads of its thread. */
@@ -120,6 +122,7 @@ export const agentUpdated = (
   return {
     type: "fulmetry.agentUpdated",
     agentId: agent.threadId,
+    ...(agent.chat ? { role: "chat" as const } : {}),
     name: agent.name,
     state,
     step,

@@ -369,7 +369,6 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
           type: "fulmetry.chatPosted",
           author: harnessList().find((h) => h.id === provider)?.name ?? "Agent",
           text: item.text ?? "",
-          agentId: agent.threadId,
         });
       },
       { discard: true },
