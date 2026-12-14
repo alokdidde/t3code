@@ -17,6 +17,7 @@ import {
   defaultHarness,
   harnessFromProvider,
   projectActivity,
+  threadMessages,
   type TrackedAgent,
 } from "./wire.ts";
 
@@ -257,5 +258,22 @@ describe("defaultHarness", () => {
     );
     expect(defaultHarness([signedOut("claudeAgent"), ready("codex")])?.id).toBe("codex");
     expect(defaultHarness([signedOut("raven")])).toBeUndefined();
+  });
+});
+
+describe("threadMessages", () => {
+  it("keeps the conversation and drops working steps and unfinished replies", () => {
+    expect(
+      threadMessages([
+        item("user_message", "Make the wheels 70 mm"),
+        item("command_execution", "pytest"),
+        item("assistant_message", "Done, wheels are 70 mm."),
+        { ...item("assistant_message", "Now checking"), status: "running" as const },
+        item("assistant_message", ""),
+      ]),
+    ).toEqual([
+      { author: "you", text: "Make the wheels 70 mm" },
+      { author: "agent", text: "Done, wheels are 70 mm." },
+    ]);
   });
 });

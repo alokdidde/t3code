@@ -11,7 +11,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 
-export const FULMETRY_EXT_VERSION = 3;
+export const FULMETRY_EXT_VERSION = 4;
 /** Fulmetry's default harness, then its fallback. */
 const DEFAULT_HARNESS_ORDER = ["raven", "claudeAgent"] as const;
 export const PROJECT_CHAT_TITLE = "Fulmetry project chat";
@@ -67,6 +67,23 @@ const STEP_BY_ITEM_TYPE: Record<string, string> = {
 const lastAssistantText = (items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>) =>
   items.findLast((item) => item.type === "assistant_message" && (item.text ?? "") !== "")?.text ??
   "";
+
+export interface ThreadMessageWire {
+  readonly author: "you" | "agent";
+  readonly text: string;
+}
+
+/** What a thread pane shows: the conversation, without the agent's working steps. */
+export const threadMessages = (
+  items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>,
+): ReadonlyArray<ThreadMessageWire> =>
+  items.flatMap((item) =>
+    (item.type === "user_message" || item.type === "assistant_message") &&
+    item.status === "completed" &&
+    (item.text ?? "") !== ""
+      ? [{ author: item.type === "user_message" ? "you" : "agent", text: item.text ?? "" }]
+      : [],
+  );
 
 /** Two lines of the latest reply, as the agent card shows it. */
 const previewOf = (text: string) => {

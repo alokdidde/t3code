@@ -50,10 +50,12 @@ import {
   PROJECT_CHAT_TITLE,
   projectActivity,
   RAVEN_INSTANCE,
+  threadMessages,
   type AgentUpdatedEvent,
   type AgentWireState,
   type ProjectActivity,
   type HarnessWire,
+  type ThreadMessageWire,
   type TrackedAgent,
 } from "../fulmetry/wire.ts";
 import { mcpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
@@ -259,6 +261,8 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     { readonly projectRoot: string; readonly state: AgentWireState }
   >();
   let lastActivity: ReadonlyArray<ProjectActivity> = [];
+  /** Threads open in a pane in the app, and the conversation last sent for each. */
+  const watched = new Map<string, ReadonlyArray<ThreadMessageWire> | null>();
   const startedByCommand = new Map<string, unknown>();
 
   let providers: ReadonlyArray<ServerProvider> = [];
@@ -438,6 +442,18 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     }
   });
 
+  const publishMessages = Effect.fn("cli.fulmetry.publishMessages")(function* (agentId: string) {
+    const read = yield* tools.call(
+      "t3_thread_read",
+      { threadId: agentId, view: "messages", limit: 100, runLimit: 1, maxCharsPerItem: 8_000 },
+      OrchestratorMcpThreadReadResult,
+    );
+    const messages = threadMessages(read.items);
+    if (!watched.has(agentId) || sameJson(watched.get(agentId), messages)) return;
+    watched.set(agentId, messages);
+    yield* emit({ type: "fulmetry.threadMessages", agentId, messages });
+  });
+
   const publishActivity = Effect.suspend(() => {
     const activity = projectActivity(states.values());
     if (sameJson(activity, lastActivity)) return Effect.void;
@@ -454,6 +470,15 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       },
     ),
   ).pipe(
+    Effect.andThen(
+      Effect.suspend(() =>
+        Effect.forEach(
+          [...watched.keys()],
+          (agentId) => publishMessages(agentId).pipe(Effect.ignore({ log: true })),
+          { discard: true },
+        ),
+      ),
+    ),
     Effect.andThen(publishActivity),
     Effect.andThen(Effect.sleep(POLL_INTERVAL)),
     Effect.forever,
@@ -500,6 +525,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     project = { id, root, title: existing?.title ?? title };
     // A switch: the newly open project's agents are news again; the others keep running unseen.
     lastSent.clear();
+    watched.clear();
     const chats = yield* tools.call(
       "t3_thread_list",
       { projectId: id, titleContains: PROJECT_CHAT_TITLE, limit: 1 },
@@ -657,6 +683,17 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
       replies: (prior?.replies ?? 0) + 1,
       stopRequested: false,
     });
+    return {};
+  });
+
+  const watchThread = Effect.fn("fulmetry.watchThread")(function* (params: Params) {
+    const agentId = yield* required(params, "agentId");
+    if (params["watch"] === false) {
+      watched.delete(agentId);
+      return {};
+    }
+    watched.set(agentId, null);
+    yield* publishMessages(agentId);
     return {};
   });
 
@@ -840,6 +877,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     "fulmetry.sendChat": bridged(sendChat),
     "fulmetry.startAgentForComment": bridged(startAgentForComment),
     "fulmetry.reply": bridged(reply),
+    "fulmetry.watchThread": bridged(watchThread),
     "fulmetry.respondToApproval": bridged(respondToApproval),
     "fulmetry.stopAgent": bridged(stopAgent),
     "harness.list": () => Effect.succeed({ harnesses: harnessList() }),
