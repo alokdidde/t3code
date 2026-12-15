@@ -297,6 +297,43 @@ const viewNote = [
 const toolsNote =
   "Fulmetry agents share T3 Code's thread tools: t3_thread_list finds the project's other agents, t3_thread_read reads one, t3_thread_send messages one.";
 
+const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+
+export interface ListedThread {
+  readonly threadId: string;
+  readonly title: string;
+  readonly status: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * The project's threads the app should start following: ones the chat started or sent work to, and any other
+ * thread that moved. The first look at a project only picks up threads already at work; history stays history.
+ * `seen` remembers each thread's last update and is updated in place.
+ */
+export const threadsToFollow = (
+  listed: ReadonlyArray<ListedThread>,
+  seen: Map<string, string>,
+  followed: ReadonlySet<string>,
+  chatThreadId: string | null,
+  firstLook: boolean,
+): ReadonlyArray<ListedThread> =>
+  listed.filter((thread) => {
+    const before = seen.get(thread.threadId);
+    seen.set(thread.threadId, thread.updatedAt);
+    if (thread.threadId === chatThreadId || followed.has(thread.threadId)) return false;
+    return firstLook ? ACTIVE.has(thread.status) : before !== thread.updatedAt;
+  });
+
+const routingNote = [
+  "How to handle each message:",
+  "- Never edit files, run builds or change the project yourself. Work happens in threads.",
+  "- If it continues or corrects work an existing thread has (t3_thread_list, read titles; t3_thread_read when unsure), send it there with t3_thread_send.",
+  "- Otherwise start one thread per separate job with delegate_task: isolation 'worktree', mode 'async', a short title naming the job (\"Resize the wheels\"). Don't wait for it; it wakes you when done.",
+  "- Answer yourself only questions you can answer by reading threads or files.",
+  "- Reply in one or two short sentences naming the thread you used or started. When a thread you started finishes, tell the person what it did in a sentence.",
+].join("\n");
+
 export const chatPrompt = (
   context: ProjectContext,
   message: {
@@ -316,13 +353,14 @@ export const chatPrompt = (
   const preamble = first
     ? [
         `You are the project chat of the Fulmetry project "${context.projectTitle}" at ${context.projectRoot}.`,
-        "The person talks to you from Fulmetry's chat panel. Answer briefly. Every comment they pin on a part starts its own agent in its own thread and worktree.",
-        `${toolsNote} Read those agents' threads when the person asks about their work.`,
+        "The person talks to you from Fulmetry's chat panel. You coordinate; threads do the work. Every comment they pin on a part starts its own thread and worktree.",
+        toolsNote,
+        routingNote,
         "",
       ]
     : [];
-  // Chats started before the app could drive the view learn it with the first message of a session.
-  const view = teachView ? [viewNote, ""] : [];
+  // Chats started before the app could route or drive the view learn both with the first message of a session.
+  const view = teachView ? [...(first ? [] : [routingNote]), viewNote, ""] : [];
   return [
     ...preamble,
     ...view,
