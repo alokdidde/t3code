@@ -11,7 +11,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 
-export const FULMETRY_EXT_VERSION = 4;
+export const FULMETRY_EXT_VERSION = 5;
 /** Fulmetry's default harness, then its fallback. */
 const DEFAULT_HARNESS_ORDER = ["raven", "claudeAgent"] as const;
 export const PROJECT_CHAT_TITLE = "Fulmetry project chat";
@@ -64,9 +64,94 @@ const STEP_BY_ITEM_TYPE: Record<string, string> = {
   approval_request: "Waiting for approval",
 };
 
+/** One step of a ```fulmetry-view block: what an agent asks the app's 3D view to do. */
+export type ViewStep =
+  | { readonly do: "isolate"; readonly parts: ReadonlyArray<string> }
+  | { readonly do: "showAll" | "back" | "reset" }
+  | { readonly do: "select"; readonly part: string }
+  | { readonly do: "frame"; readonly part?: string }
+  | { readonly do: "look"; readonly from: ViewDirection; readonly at?: string }
+  | { readonly do: "object"; readonly object: string }
+  | { readonly do: "explode" | "xray" | "simulate"; readonly on: boolean };
+const VIEW_DIRECTIONS = ["front", "back", "left", "right", "top", "bottom", "iso"] as const;
+export type ViewDirection = (typeof VIEW_DIRECTIONS)[number];
+
+const VIEW_BLOCK = /```fulmetry-view[^\n]*\n([\s\S]*?)```[^\n]*\n?/g;
+
+const viewStep = (raw: unknown): ViewStep | null => {
+  if (typeof raw !== "object" || raw === null) return null;
+  const step = raw as Record<string, unknown>;
+  const text = (key: string) => {
+    const value = step[key];
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+  };
+  switch (step.do) {
+    case "isolate": {
+      const parts = (Array.isArray(step.parts) ? step.parts : [step.parts ?? step.part]).filter(
+        (part): part is string => typeof part === "string" && part.trim() !== "",
+      );
+      return parts.length === 0 ? null : { do: "isolate", parts };
+    }
+    case "showAll":
+    case "back":
+    case "reset":
+      return { do: step.do };
+    case "select": {
+      const part = text("part");
+      return part === undefined ? null : { do: "select", part };
+    }
+    case "frame": {
+      const part = text("part");
+      return part === undefined ? { do: "frame" } : { do: "frame", part };
+    }
+    case "look": {
+      const from = VIEW_DIRECTIONS.find((direction) => direction === step.from);
+      const at = text("at");
+      if (from === undefined) return null;
+      return at === undefined ? { do: "look", from } : { do: "look", from, at };
+    }
+    case "object": {
+      const object = text("object");
+      return object === undefined ? null : { do: "object", object };
+    }
+    case "explode":
+    case "xray":
+    case "simulate":
+      return { do: step.do, on: step.on !== false };
+    default:
+      return null;
+  }
+};
+
+/**
+ * An agent's reply without its ```fulmetry-view blocks, and the view steps they held. A block that is not
+ * JSON, and steps the app does not know, are dropped.
+ */
+export const splitView = (text: string) => {
+  const steps: Array<ViewStep> = [];
+  const rest = text.replace(VIEW_BLOCK, (_block, body: string) => {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
+        const step = viewStep(raw);
+        if (step !== null) steps.push(step);
+      }
+    } catch {
+      // not JSON: the block is dropped with nothing to do
+    }
+    return "";
+  });
+  return { text: rest.trim(), steps };
+};
+
+/** What the person sees of a reply. */
+export const replyText = (text: string) => splitView(text).text;
+
 const lastAssistantText = (items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>) =>
-  items.findLast((item) => item.type === "assistant_message" && (item.text ?? "") !== "")?.text ??
-  "";
+  replyText(
+    items.findLast((item) => item.type === "assistant_message" && (item.text ?? "") !== "")?.text ??
+      "",
+  );
 
 export interface ThreadMessageWire {
   readonly author: "you" | "agent";
@@ -81,7 +166,11 @@ export const threadMessages = (
     (item.type === "user_message" || item.type === "assistant_message") &&
     item.status === "completed" &&
     (item.text ?? "") !== ""
-      ? [{ author: item.type === "user_message" ? "you" : "agent", text: item.text ?? "" }]
+      ? [
+          item.type === "user_message"
+            ? { author: "you" as const, text: item.text ?? "" }
+            : { author: "agent" as const, text: replyText(item.text ?? "") },
+        ].filter((message) => message.text !== "")
       : [],
   );
 
@@ -195,6 +284,16 @@ export interface ProjectContext {
   readonly chatThreadId: string | null;
 }
 
+/** How an agent moves the person's 3D view: the app applies the block, the person never sees it. */
+const viewNote = [
+  "You can drive the 3D view in Fulmetry. To change it, end your reply with a block like:",
+  "```fulmetry-view",
+  '[{"do":"isolate","parts":["Left gear motor"]},{"do":"look","from":"bottom","at":"Left wheel"}]',
+  "```",
+  'Steps: {"do":"isolate","parts":[...]} shows only those parts; {"do":"showAll"}; {"do":"select","part":...}; {"do":"frame","part":...} zooms to a part (no part: the whole object); {"do":"look","from":"front|back|left|right|top|bottom|iso","at":part?}; {"do":"object","object":name or "all"}; {"do":"explode","on":true|false}; {"do":"xray","on":true|false}; {"do":"simulate","on":true|false} starts or stops Simulate; {"do":"back"} undoes the last view change; {"do":"reset"}.',
+  "Name parts and objects by their name or id in fulmetry.project.json. Only add a block when the person asks to see something, or when showing your change helps; say in words what you showed.",
+].join("\n");
+
 const toolsNote =
   "Fulmetry agents share T3 Code's thread tools: t3_thread_list finds the project's other agents, t3_thread_read reads one, t3_thread_send messages one.";
 
@@ -207,6 +306,7 @@ export const chatPrompt = (
     readonly partId?: string;
   },
   first: boolean,
+  teachView = first,
 ) => {
   const about = [
     message.scope !== "project" ? `scope: ${message.scope}` : null,
@@ -221,9 +321,14 @@ export const chatPrompt = (
         "",
       ]
     : [];
-  return [...preamble, ...(about.length === 0 ? [] : [`(${about.join(", ")})`]), message.text].join(
-    "\n",
-  );
+  // Chats started before the app could drive the view learn it with the first message of a session.
+  const view = teachView ? [viewNote, ""] : [];
+  return [
+    ...preamble,
+    ...view,
+    ...(about.length === 0 ? [] : [`(${about.join(", ")})`]),
+    message.text,
+  ].join("\n");
 };
 
 export const commentPrompt = (
@@ -248,6 +353,7 @@ export const commentPrompt = (
       ? toolsNote
       : `${toolsNote} The project chat is thread ${context.chatThreadId}; read it for context, and message it only with something the chat should know.`,
     "Make the change the comment asks for, then reply in one or two sentences with what you changed.",
+    `${viewNote}\nThe app offers your view as a "Show me" button on your thread rather than moving the view itself.`,
     "",
     comment.text,
   ].join("\n");
