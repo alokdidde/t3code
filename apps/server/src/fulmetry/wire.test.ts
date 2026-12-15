@@ -19,6 +19,7 @@ import {
   projectActivity,
   splitView,
   threadMessages,
+  threadsToFollow,
   type TrackedAgent,
 } from "./wire.ts";
 
@@ -315,5 +316,45 @@ describe("splitView", () => {
         ].join("\n"),
       ),
     ).toEqual({ text: "Done.", steps: [{ do: "xray", on: false }] });
+  });
+});
+
+describe("threadsToFollow", () => {
+  const listed = (threadId: string, status: string, updatedAt: string) => ({
+    threadId,
+    title: threadId,
+    status,
+    updatedAt,
+  });
+
+  it("follows work in progress on first look, then any thread that moves, never the chat", () => {
+    const seen = new Map<string, string>();
+    const first = threadsToFollow(
+      [
+        listed("chat", "running", "t1"),
+        listed("old", "completed", "t1"),
+        listed("busy", "running", "t1"),
+        listed("comment", "running", "t1"),
+      ],
+      seen,
+      new Set(["comment"]),
+      "chat",
+      true,
+    );
+    expect(first.map((t) => t.threadId)).toEqual(["busy"]);
+
+    const later = threadsToFollow(
+      [
+        listed("chat", "running", "t2"),
+        listed("old", "running", "t2"), // the chat sent it more work
+        listed("busy", "running", "t1"),
+        listed("new", "starting", "t2"), // the chat started it
+      ],
+      seen,
+      new Set(["busy"]),
+      "chat",
+      false,
+    );
+    expect(later.map((t) => t.threadId)).toEqual(["old", "new"]);
   });
 });

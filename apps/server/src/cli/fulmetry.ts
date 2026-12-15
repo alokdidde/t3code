@@ -54,6 +54,7 @@ import {
   replyText,
   splitView,
   threadMessages,
+  threadsToFollow,
   type AgentUpdatedEvent,
   type AgentWireState,
   type ProjectActivity,
@@ -109,6 +110,16 @@ const ProjectList = Schema.Struct({
 const CreatedProject = Schema.Struct({ id: ProjectId });
 const ThreadList = Schema.Struct({
   threads: Schema.Array(Schema.Struct({ threadId: ThreadId, title: Schema.String })),
+});
+const ListedThreads = Schema.Struct({
+  threads: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      title: Schema.String,
+      status: Schema.String,
+      updatedAt: Schema.String,
+    }),
+  ),
 });
 const WebSocketTicket = Schema.Struct({ ticket: Schema.String });
 const decodeStringRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.String));
@@ -500,6 +511,40 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     return emit({ type: "fulmetry.projectsUpdated", projects: activity });
   });
 
+  /** Threads of the open project, by their last update, and which project was looked at last. */
+  const seenThreads = new Map<string, string>();
+  let lookedAt: string | null = null;
+  let pollCount = 0;
+  // Every few polls: pick up threads the chat started (delegate_task) or sent work to (t3_thread_send).
+  const followThreads = Effect.gen(function* () {
+    if (project === null || pollCount++ % 4 !== 0) return;
+    const open = project;
+    const listed = yield* tools.call(
+      "t3_thread_list",
+      { projectId: open.id, includeSubagents: true, limit: 50 },
+      ListedThreads,
+    );
+    const firstLook = lookedAt !== open.root;
+    lookedAt = open.root;
+    for (const thread of threadsToFollow(
+      listed.threads,
+      seenThreads,
+      new Set(agents.keys()),
+      chatThreadId,
+      firstLook,
+    )) {
+      yield* track({
+        threadId: thread.threadId,
+        projectRoot: open.root,
+        name: thread.title,
+        parts: [],
+        chat: false,
+        replies: 0,
+        stopRequested: false,
+      });
+    }
+  });
+
   yield* Effect.suspend(() =>
     Effect.forEach(
       [...agents.values()],
@@ -518,6 +563,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
         ),
       ),
     ),
+    Effect.andThen(followThreads.pipe(Effect.ignore({ log: true }))),
     Effect.andThen(publishActivity),
     Effect.andThen(Effect.sleep(POLL_INTERVAL)),
     Effect.forever,
@@ -565,6 +611,7 @@ const serve = Effect.fn("cli.fulmetry.serve")(function* (tools: ThreadTools, rpc
     // A switch: the newly open project's agents are news again; the others keep running unseen.
     lastSent.clear();
     watched.clear();
+    seenThreads.clear();
     const chats = yield* tools.call(
       "t3_thread_list",
       { projectId: id, titleContains: PROJECT_CHAT_TITLE, limit: 1 },
