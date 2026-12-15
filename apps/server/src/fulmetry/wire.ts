@@ -328,6 +328,7 @@ export const threadsToFollow = (
 const routingNote = [
   "How to handle each message:",
   "- Never edit files, run builds or change the project yourself. Work happens in threads.",
+  '- One exception: AGENTS.md at the project root is the project\'s instructions and memory, which every agent reads. When the person asks you to remember something, or settles a lasting decision or preference, add one short line under its "## Memory" heading yourself, and say so.',
   "- If it continues or corrects work an existing thread has (t3_thread_list, read titles; t3_thread_read when unsure), send it there with t3_thread_send.",
   "- Otherwise start one thread per separate job with delegate_task: isolation 'worktree', mode 'async', a short title naming the job (\"Resize the wheels\"). Don't wait for it; it wakes you when done.",
   "- Answer yourself only questions you can answer by reading threads or files.",
